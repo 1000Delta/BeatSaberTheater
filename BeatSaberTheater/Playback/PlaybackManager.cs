@@ -40,6 +40,7 @@ public class PlaybackManager : MonoBehaviour
     private float _previewTimeRemaining;
     private bool _previewWaitingForPreviewPlayer;
     private bool _previewWaitingForVideoPlayer = true;
+    private int _previewGeneration;
     private SettingsManager? _settingsManager;
     private SongPreviewPlayer? _songPreviewPlayer;
     private AudioTimeSyncController? _timeSyncController;
@@ -93,7 +94,10 @@ public class PlaybackManager : MonoBehaviour
 
     public void StopAndUnloadVideo()
     {
-        _videoPlayer.Stop();
+        StopPlayback();
+        _prepareVideoCoroutine = null;
+        _offsetAfterPrepare = 0;
+        _previewWaitingForVideoPlayer = true;
         _videoPlayer.UnloadVideo();
     }
 
@@ -271,7 +275,7 @@ public class PlaybackManager : MonoBehaviour
 
             if (_config.CoverEnabled && (_videoConfig?.forceEnvironmentModifications == null ||
                                          _videoConfig.forceEnvironmentModifications == false))
-                ShowSongCover().Start();
+                _ = ShowSongCover();
             return;
         }
 
@@ -714,6 +718,7 @@ public class PlaybackManager : MonoBehaviour
 
     private void VideoPlayerErrorReceived(string message)
     {
+        StopPreview(true);
         StopPlayback();
         if (_videoConfig == null) return;
 
@@ -749,7 +754,6 @@ public class PlaybackManager : MonoBehaviour
     {
         _videoConfig = video;
 
-        _videoPlayer.Pause();
         if (_videoConfig.DownloadState != DownloadState.Downloaded)
         {
             _loggingService.Debug("Video is not downloaded, stopping prepare");
@@ -771,14 +775,31 @@ public class PlaybackManager : MonoBehaviour
         _loggingService.Info($"Loading video: {videoPath}");
 
         var videoFileInfo = new FileInfo(videoPath);
-        var timeout = new DownloadTimeout(0.25f);
         if (_videoPlayer.Url != videoPath)
+        {
+            // Release the old source before yielding, even if its file is already gone.
+            if (!string.IsNullOrEmpty(_videoPlayer.Url))
+            {
+                _videoPlayer.Stop();
+                _videoPlayer.UnloadVideo();
+            }
+            var timeout = new DownloadTimeout(0.25f);
             yield return new WaitUntil(() =>
                 !TheaterFileHelpers.IsFileLocked(videoFileInfo) || timeout.HasTimedOut);
+            timeout.Stop();
+            if (timeout.HasTimedOut && TheaterFileHelpers.IsFileLocked(videoFileInfo))
+                _loggingService.Warn("Video file locked: " + videoPath);
+        }
+        else
+        {
+            _videoPlayer.Pause();
+        }
 
-        timeout.Stop();
-        if (timeout.HasTimedOut && TheaterFileHelpers.IsFileLocked(videoFileInfo))
-            _loggingService.Warn("Video file locked: " + videoPath);
+        if (!File.Exists(videoPath))
+        {
+            _loggingService.Warn("Video disappeared before preparation: " + videoPath);
+            yield break;
+        }
 
         _videoPlayer.Url = videoPath;
         _videoPlayer.Prepare();
@@ -870,6 +891,7 @@ public class PlaybackManager : MonoBehaviour
         else
         {
             _loggingService.Debug("Starting preview");
+            var generation = ++_previewGeneration;
             IsPreviewPlaying = true;
 
             if (_videoPlayer.IsPlaying) StopPlayback();
@@ -883,6 +905,7 @@ public class PlaybackManager : MonoBehaviour
             if (_songPreviewPlayer == null)
             {
                 _loggingService.Error("Failed to get reference to SongPreviewPlayer during preview");
+                IsPreviewPlaying = false;
                 return;
             }
 
@@ -890,16 +913,21 @@ public class PlaybackManager : MonoBehaviour
             {
                 _loggingService.Debug($"Preview start time: {startTime}, offset: {_videoConfig.GetOffsetInSec()}");
                 var audioClip = await VideoLoader.GetAudioClipForLevel(_currentLevel);
-                if (audioClip != null)
-                    _songPreviewPlayer.CrossfadeTo(audioClip, -5f, startTime,
-                        _currentLevel.songDuration, null);
-                else
+                // Loading can complete after StopPreview or a second preview request.
+                if (generation != _previewGeneration) return;
+                if (audioClip == null)
+                {
                     _loggingService.Error("AudioClip for level failed to load");
+                    IsPreviewPlaying = false;
+                    return;
+                }
+                _songPreviewPlayer.CrossfadeTo(audioClip, -5f, startTime,
+                    _currentLevel.songDuration, null);
             }
             catch (Exception e)
             {
                 _loggingService.Error(e);
-                IsPreviewPlaying = false;
+                if (generation == _previewGeneration) IsPreviewPlaying = false;
                 return;
             }
 
@@ -936,6 +964,7 @@ public class PlaybackManager : MonoBehaviour
     public void StopPreview(bool stopPreviewMusic)
     {
         if (!IsPreviewPlaying) return;
+        ++_previewGeneration;
         _loggingService.Debug($"Stopping preview (stop audio source: {stopPreviewMusic}");
 
         _videoPlayer.FadeOut();

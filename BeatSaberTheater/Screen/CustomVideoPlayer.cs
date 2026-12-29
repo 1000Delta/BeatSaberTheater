@@ -190,8 +190,11 @@ public class CustomVideoPlayer : MonoBehaviour
 
     public void UnloadVideo()
     {
-        _player.url = null;
-        _player.Prepare();
+        // Preparing an empty URL can reopen the previous file on Windows.
+        _player.frameReady -= FirstFrameReady;
+        _waitingForFadeOut = false;
+        _currentlyPlayingVideo = string.Empty;
+        _player.url = string.Empty;
     }
 
     #region Unity Event Functions
@@ -468,9 +471,7 @@ public class CustomVideoPlayer : MonoBehaviour
 
     private void VideoPlayerErrorReceived(VideoPlayer source, string message)
     {
-        if (message == "Can't play movie []")
-            //Expected when preparing null source
-            return;
+        if (string.IsNullOrEmpty(source.url)) return;
 
         _loggingService.Error("Video player error: " + message);
         VideoPlayerErrorReceivedEvent?.Invoke(message);

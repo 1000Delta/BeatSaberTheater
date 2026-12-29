@@ -231,7 +231,7 @@ public class VideoMenuUI : IInitializable, IDisposable
         _previewButtonText.text = _playbackManager.IsPreviewPlaying ? "Stop preview" : "Preview";
 
         if (_currentLevel != null && VideoLoader.IsDlcSong(_currentLevel) && _downloadService.LibrariesAvailable())
-            CheckEntitlementAndEnableSearch(_currentLevel).Start();
+            _ = CheckEntitlementAndEnableSearch(_currentLevel);
 
         if (_currentVideo == null) return;
 
@@ -274,8 +274,16 @@ public class VideoMenuUI : IInitializable, IDisposable
 
     private async Task CheckEntitlementAndEnableSearch(BeatmapLevel level)
     {
-        var entitlement = await VideoLoader.GetEntitlementForLevel(level);
-        if (entitlement == EntitlementStatus.Owned && _currentLevel == level) _searchButton.gameObject.SetActive(true);
+        try
+        {
+            var entitlement = await VideoLoader.GetEntitlementForLevel(level);
+            if (entitlement == EntitlementStatus.Owned && _currentLevel == level && _searchButton != null)
+                _searchButton.gameObject.SetActive(true);
+        }
+        catch (Exception e)
+        {
+            _loggingService.Error(e);
+        }
     }
 
     public void SetupVideoDetails()
@@ -486,7 +494,7 @@ public class VideoMenuUI : IInitializable, IDisposable
 
         if (url == null)
         {
-            SetThumbnailFromCover(_currentLevel).Start();
+            _ = SetThumbnailFromCover(_currentLevel);
             return;
         }
 
@@ -497,8 +505,17 @@ public class VideoMenuUI : IInitializable, IDisposable
     {
         if (level == null) return;
 
-        var coverSprite = await level.previewMediaData.GetCoverSpriteAsync();
-        _videoThumnnail.sprite = coverSprite;
+        try
+        {
+            var video = _currentVideo;
+            var coverSprite = await level.previewMediaData.GetCoverSpriteAsync();
+            if (_currentLevel == level && _currentVideo == video && _videoThumnnail != null)
+                _videoThumnnail.sprite = coverSprite;
+        }
+        catch (Exception e)
+        {
+            _loggingService.Error(e);
+        }
     }
 
     public void HandleDidSelectEditorBeatmap(BeatmapDataModel beatmapData, string originalPath)
@@ -739,8 +756,8 @@ public class VideoMenuUI : IInitializable, IDisposable
                 _videoLoader.AddConfigToCache(_currentVideo, _currentLevel!);
                 break;
             default:
-                _videoLoader.DeleteVideo(_currentVideo, _config.Format);
                 _playbackManager.StopAndUnloadVideo();
+                _videoLoader.DeleteVideo(_currentVideo, _config.Format);
                 SetupLevelDetailView(_currentVideo);
                 _levelDetailMenu?.RefreshContent();
                 break;
@@ -761,7 +778,7 @@ public class VideoMenuUI : IInitializable, IDisposable
         }
 
         _playbackManager.StopPreview(true);
-        _playbackManager.StopPlayback();
+        _playbackManager.StopAndUnloadVideo();
         _playbackManager.HideVideoPlayer();
 
         if (_currentVideo.IsDownloading) _downloadService.CancelDownload(_currentVideo);
@@ -904,10 +921,18 @@ public class VideoMenuUI : IInitializable, IDisposable
 
     [UIAction("on-preview-action")]
     [UsedImplicitly]
-    private void OnPreviewAction()
+    private async void OnPreviewAction()
     {
-        _playbackManager.StartPreview().Start();
-        SetButtonState(true);
+        try
+        {
+            var video = _currentVideo;
+            await _playbackManager.StartPreview();
+            if (_previewButton != null && video != null && video == _currentVideo) SetButtonState(true);
+        }
+        catch (Exception e)
+        {
+            _loggingService.Error(e);
+        }
     }
 
     [UIAction("on-offset-decrease-action-high")]
